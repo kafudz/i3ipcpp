@@ -1,3 +1,14 @@
+0.5.2
+	+ End-to-end tests against a fake i3 (WITH_TESTS, no external test framework needed)
+
+	~ Values of an unexpected type in a reply (a string instead of a number, etc.) are reported as
+	  i3ipc::invalid_reply_payload_error instead of leaking exceptions of jsoncpp
+	~ After a failed read the event socket is closed, so the next handle_event() reconnects and subscribes again
+	~ The library builds with CMake < 3.13 again (target_link_directories is used only when available)
+
+	* Fixed: undefined behavior (shift by 32 or more) when i3 sent an event of an unknown type
+	* Fixed: a reply to a request received on the event socket was decoded as an event
+
 0.5.1
 	+ container_t::floating_nodes: floating containers are now parsed from the TREE reply
 	+ I3SOCK environment variable is honored by get_socketpath()

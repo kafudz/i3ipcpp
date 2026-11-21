@@ -42,7 +42,10 @@ pkg_check_modules(JSONCPP REQUIRED jsoncpp)
 
 target_link_libraries(${PROJECT_NAME} PUBLIC ${JSONCPP_LIBRARIES})
 target_include_directories(${PROJECT_NAME} PUBLIC ${JSONCPP_INCLUDE_DIRS})
-target_link_directories(${PROJECT_NAME} PUBLIC ${JSONCPP_LIBRARY_DIRS})
+# target_link_directories() is available since CMake 3.13 only
+if(NOT CMAKE_VERSION VERSION_LESS 3.13)
+  target_link_directories(${PROJECT_NAME} PUBLIC ${JSONCPP_LIBRARY_DIRS})
+endif()
 
 # }}}
 # Export lists to the parent scope if there are any {{{
@@ -67,10 +70,18 @@ endif()
 # Build cpp tests if the option was given {{{
 
 if(WITH_TESTS)
+  enable_testing()
+
+  # End-to-end tests against a fake i3, they do not need any framework
+  find_package(Threads REQUIRED)
+  add_executable(i3ipcpp_connection_test ${PROJECT_SOURCE_DIR}/test/test_connection.cpp)
+  target_link_libraries(i3ipcpp_connection_test ${PROJECT_NAME} Threads::Threads)
+  set_target_properties(i3ipcpp_connection_test PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON)
+  add_test(NAME i3ipcpp_connection_test COMMAND i3ipcpp_connection_test)
+
   find_package(CxxTest)
   if(CXXTEST_FOUND)
     include_directories(${CXXTEST_INCLUDE_DIR})
-    enable_testing()
     file(GLOB SRC_TEST "${PROJECT_SOURCE_DIR}/test/*.hpp")
     CXXTEST_ADD_TEST(i3ipcpp_check test.cpp ${SRC_TEST})
     target_link_libraries(i3ipcpp_check ${PROJECT_NAME})

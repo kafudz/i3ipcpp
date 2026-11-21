@@ -47,16 +47,26 @@ std::vector<std::ostream*> g_logging_err_outs = {
 #define IPC_JSON_ASSERT_TYPE_INT(OBJ, OBJ_DESCR) IPC_JSON_ASSERT_TYPE(OBJ, OBJ_DESCR, isInt, "an integer")
 #define IPC_JSON_ASSERT_TYPE_STRING(OBJ, OBJ_DESCR) IPC_JSON_ASSERT_TYPE(OBJ, OBJ_DESCR, isString, "a string")
 
-static rect_t parse_rect_from_json(const Json::Value& value) {
+/**
+ * jsoncpp reports a value of an unexpected type (a string where a number is expected, a negative number for an unsigned
+ * field, etc.) with Json::Exception. It is not an ipc_error, so a caller handling the library errors would miss it
+ */
+[[noreturn]] static void rethrow_json_error(const char* what, const Json::Exception& e) {
+  throw invalid_reply_payload_error(auss_t() << "Failed to parse reply on \"PARSE " << what << " FROM JSON\": " << e.what());
+}
+
+static rect_t parse_rect_from_json(const Json::Value& value) try {
   rect_t r{};
   r.x = value["x"].asInt64();
   r.y = value["y"].asInt64();
   r.width = value["width"].asUInt();
   r.height = value["height"].asUInt();
   return r;
+} catch (const Json::Exception& e) {
+  rethrow_json_error("RECT", e);
 }
 
-static window_properties_t parse_window_props_from_json(const Json::Value&  value) {
+static window_properties_t parse_window_props_from_json(const Json::Value&  value) try {
 	if (value.isNull()) {
 		window_properties_t result;
 		result.transient_for = 0ull;
@@ -77,10 +87,12 @@ static window_properties_t parse_window_props_from_json(const Json::Value&  valu
 	}
 
 	return result;
+} catch (const Json::Exception& e) {
+  rethrow_json_error("WINDOW PROPS", e);
 }
 
 
-static std::shared_ptr<container_t> parse_container_from_json(const Json::Value& o) {
+static std::shared_ptr<container_t> parse_container_from_json(const Json::Value& o) try {
 #define i3IPC_TYPE_STR "PARSE CONTAINER FROM JSON"
   if (o.isNull())
     return std::shared_ptr<container_t>();
@@ -159,9 +171,11 @@ static std::shared_ptr<container_t> parse_container_from_json(const Json::Value&
 
   return container;
 #undef i3IPC_TYPE_STR
+} catch (const Json::Exception& e) {
+  rethrow_json_error("CONTAINER", e);
 }
 
-static std::shared_ptr<workspace_t> parse_workspace_from_json(const Json::Value& value) {
+static std::shared_ptr<workspace_t> parse_workspace_from_json(const Json::Value& value) try {
   if (value.isNull())
     return std::shared_ptr<workspace_t>();
 
@@ -174,9 +188,11 @@ static std::shared_ptr<workspace_t> parse_workspace_from_json(const Json::Value&
   p->rect = parse_rect_from_json(value["rect"]);
   p->output = value["output"].asString();
   return p;
+} catch (const Json::Exception& e) {
+  rethrow_json_error("WORKSPACE", e);
 }
 
-static std::shared_ptr<output_t> parse_output_from_json(const Json::Value& value) {
+static std::shared_ptr<output_t> parse_output_from_json(const Json::Value& value) try {
   if (value.isNull())
     return std::shared_ptr<output_t>();
   const Json::Value& current_workspace = value["current_workspace"];
@@ -188,9 +204,11 @@ static std::shared_ptr<output_t> parse_output_from_json(const Json::Value& value
   p->current_workspace = (current_workspace.isNull() ? std::string() : current_workspace.asString());
   p->rect = parse_rect_from_json(value["rect"]);
   return p;
+} catch (const Json::Exception& e) {
+  rethrow_json_error("OUTPUT", e);
 }
 
-static std::shared_ptr<binding_t> parse_binding_from_json(const Json::Value& value) {
+static std::shared_ptr<binding_t> parse_binding_from_json(const Json::Value& value) try {
 #define i3IPC_TYPE_STR "PARSE BINDING FROM JSON"
   if (value.isNull())
     return std::shared_ptr<binding_t>();
@@ -221,9 +239,11 @@ static std::shared_ptr<binding_t> parse_binding_from_json(const Json::Value& val
 
   return b;
 #undef i3IPC_TYPE_STR
+} catch (const Json::Exception& e) {
+  rethrow_json_error("BINDING", e);
 }
 
-static std::shared_ptr<mode_t> parse_mode_from_json(const Json::Value& value) {
+static std::shared_ptr<mode_t> parse_mode_from_json(const Json::Value& value) try {
   if (value.isNull())
     return std::shared_ptr<mode_t>();
 
@@ -231,9 +251,11 @@ static std::shared_ptr<mode_t> parse_mode_from_json(const Json::Value& value) {
   p->change = value["change"].asString();
   p->pango_markup = value["pango_markup"].asBool();
   return p;
+} catch (const Json::Exception& e) {
+  rethrow_json_error("MODE", e);
 }
 
-static std::shared_ptr<bar_config_t> parse_bar_config_from_json(const Json::Value& value) {
+static std::shared_ptr<bar_config_t> parse_bar_config_from_json(const Json::Value& value) try {
 #define i3IPC_TYPE_STR "PARSE BAR CONFIG FROM JSON"
   if (value.isNull())
     return std::shared_ptr<bar_config_t>();
@@ -295,6 +317,8 @@ static std::shared_ptr<bar_config_t> parse_bar_config_from_json(const Json::Valu
 
   return bc;
 #undef i3IPC_TYPE_STR
+} catch (const Json::Exception& e) {
+  rethrow_json_error("BAR CONFIG", e);
 }
 
 std::string get_socketpath() {
@@ -519,14 +543,34 @@ bool connection::handle_event() {
     this->connect_event_socket();
   }
 
-  auto buf = i3_recv(m_event_socket);
-
-  if (buf && this->on_event) {
-    this->on_event(static_cast<EventType>(1 << (buf->header->type & 0x7f)), std::static_pointer_cast<const buf_t>(buf));
-  } else if (buf) {
-    return true;
+  std::shared_ptr<buf_t> buf;
+  try {
+    buf = i3_recv(m_event_socket);
+  } catch (const ipc_error&) {
+    // After a failed read the stream may be cut in the middle of a message, so it can't be trusted anymore. Drop it: the
+    // next call reconnects (and resubscribes) instead of reading garbage or failing forever
+    this->disconnect_event_socket();
+    throw;
   }
-  return false;
+
+  // Events have the highest bit of the type set; a reply to a request is not an event and must not be decoded as one
+  const uint32_t type = buf->header->type;
+  if (!(type & 0x80000000u)) {
+    I3IPC_WARN("Got a reply of type " << type << " on the event socket, ignoring")
+    return false;
+  }
+  const uint32_t event_index = type & 0x7fffffffu;
+  if (event_index >= 31) {
+    // Shifting by 31 or more would be undefined behavior. i3 has no such events
+    I3IPC_WARN("Got an event with unsupported type " << event_index << ", ignoring")
+    return false;
+  }
+
+  if (this->on_event) {
+    this->on_event(static_cast<EventType>(1 << event_index), std::static_pointer_cast<const buf_t>(buf));
+    return false;
+  }
+  return true;
 }
 
 bool connection::subscribe(const int32_t events) {
@@ -586,11 +630,15 @@ version_t connection::get_version() const {
   IPC_JSON_ASSERT_TYPE_OBJECT(root, "root")
 
   version_t v{};
-  v.human_readable = root["human_readable"].asString();
-  v.loaded_config_file_name = root["loaded_config_file_name"].asString();
-  v.major = root["major"].asUInt();
-  v.minor = root["minor"].asUInt();
-  v.patch = root["patch"].asUInt();
+  try {
+    v.human_readable = root["human_readable"].asString();
+    v.loaded_config_file_name = root["loaded_config_file_name"].asString();
+    v.major = root["major"].asUInt();
+    v.minor = root["minor"].asUInt();
+    v.patch = root["patch"].asUInt();
+  } catch (const Json::Exception& e) {
+    throw invalid_reply_payload_error(auss_t() << "Failed to parse reply on \"" i3IPC_TYPE_STR "\": " << e.what());
+  }
   return v;
 #undef i3IPC_TYPE_STR
 }
